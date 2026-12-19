@@ -1,7 +1,7 @@
 import { debugLog, getSetting, hasFeat, qualifiesForQA, ardtItemsPackId, ardtItemUuid } from './settings.js';
 import { throwHealingBomb } from './HealingBomb.js';
 import { getAlchIndex, qaGetIndexEntry } from "./AlchIndex.js";
-import { displayUnstableConcoctionDialog } from "./AlchemistFeats.js";
+import { displayUnstableConcoctionDialog, coagulantOptions } from "./AlchemistFeats.js";
 import { LT } from "./localization.js";
 
 let QA_TEXT_EDITOR;	// v13 Text editor
@@ -340,6 +340,7 @@ Hooks.once("ready", () => {
 				const roll = new DamageRollClass(`{${formula}[healing]}`);
 				await roll.evaluate({ async: true });
 				const total = Number(roll.total) || 0;
+				const coagulant = coagulantOptions(originActor, true);
 
 				await roll.toMessage(
 					{
@@ -363,7 +364,7 @@ Hooks.once("ready", () => {
 										? { actor: targetTokenDoc.actor?.uuid ?? null, token: targetTokenDoc.uuid }
 										: null,	// ← target must be {actor, token}, not a bare UUID string
 									domains: ["damage", "healing", "item-healing"],
-									options: ["healing", "alchemical", "consumable"],
+									options: ["healing", "alchemical", "consumable", ...coagulant],
 									skipDialog: true
 								}
 							}
@@ -382,7 +383,8 @@ Hooks.once("ready", () => {
 									class="success"
 									data-action="ardt-apply-healing"
 									data-target="${targetActorUuid ?? ""}"
-									data-heal="${total}">
+									data-heal="${total}"
+									data-coagulant="${coagulant.join(" ")}">
 									${LT.applyHealingBtn()}
 								</button>
 							</section>
@@ -416,7 +418,8 @@ Hooks.once("ready", () => {
 				if (!canApply) return;
 
 				const token = actor.getActiveTokens?.()[0] ?? null;
-				await actor.applyDamage?.({ damage: -heal, token, heal: true, skipIWR: true });
+				const rollOptions = new Set((el.dataset.coagulant ?? "").split(" ").filter(Boolean));
+				await actor.applyDamage?.({ damage: -heal, token, heal: true, skipIWR: true, rollOptions });
 				debugLog(`Quick Vial | Applied ${heal} healing to ${actor?.name}`);
 				return;
 			}

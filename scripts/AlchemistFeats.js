@@ -1,4 +1,4 @@
-import { debugLog, getSetting, hasFeat, qualifiesForQA, hasActiveOwners  } from './settings.js';
+import { debugLog, getSetting, hasFeat, qualifiesForQA, hasActiveOwners, ardtItemUuid } from './settings.js';
 import { qaOpenDialogV2, qaClampDialog, qaCraftAttack, getVersatileVialCount, consumeVersatileVial, sendConsumableUseMessage, sendWeaponAttackMessage } from "./QuickAlchemy.js";
 import { qaGetIndexEntry } from "./AlchIndex.js";
 import { LT } from "./localization.js";
@@ -87,8 +87,7 @@ Hooks.on("ready", () => {
 		}
 	});
 
-	// Fires when craftItem() reuses an existing (*Temporary) item instead of creating a new one.
-	// preCreateItem never fires in that path, so Powerful Alchemy notification must be triggered here.
+	// reused (*Temporary) items skip preCreateItem, so notify from here
 	Hooks.on("ardt:existingItemCrafted", async (item, actor) => {
 		debugLog(`AlchemistFeats.js | ardt:existingItemCrafted fired for ${item?.name}`);
 		if (!actor) return;
@@ -114,8 +113,7 @@ Hooks.on("ready", () => {
 		await sendPowerfulAlchemyNotification(item, alchemistCheck.dc);
 	});
 
-	// PF2e re-fetches Note rule text from its own localization at damage-roll render time,
-	// ignoring any stored rule.text changes. Patch data-pf2-dc in the rendered DOM instead.
+	// PF2e rebuilds note text on render, so patch the DC in the chat card
 	Hooks.on("renderChatMessageHTML", (message, html) => {
 		if (!message.isDamageRoll) return;
 		if (!getSetting("enablePowerfulAlchemy")) return;
@@ -144,8 +142,7 @@ Hooks.on("ready", () => {
 			debugLog(`AlchemistFeats.js | renderChatMessage | Patching inline-check DC: ${currentDC} → ${alchemistCheck.dc} for ${item.name}`);
 			checkEl.setAttribute("data-pf2-dc", String(alchemistCheck.dc));
 
-			// Update the visible DC number inside the button, replace just the number so
-			// localized abbreviations ("DD", "SG", etc.) are unaffected
+			// swap only the number, the DC label is localized
 			const dcSpan = checkEl.querySelector("span[data-visibility]");
 			if (dcSpan) dcSpan.textContent = dcSpan.textContent.replace(new RegExp(`\\b${currentDC}\\b`), String(alchemistCheck.dc));
 		}
@@ -192,8 +189,7 @@ async function annotateEffectLinkBeforeUse(item) {
 	//}, 100);
 }
 
-// Send the Powerful Alchemy chat notification for a given item and DC.
-// description param overrides item.system.description.value (used when a pre-create update has been applied)
+// Powerful Alchemy chat note; pass description if it was just rewritten
 async function sendPowerfulAlchemyNotification(item, alchemistDC, description = null) {
 	const desc = description ?? item.system?.description?.value ?? "";
 	const saveTypeMatch = desc.match(/@Check\[(?!flat)[^\]]*?type:(\w+)/)
@@ -212,7 +208,6 @@ async function sendPowerfulAlchemyNotification(item, alchemistDC, description = 
 
 //	Function to apply Powerful Alchemy effects to item created by Alchemist
 async function applyPowerfulAlchemy(item,actor,alchemistDC){
-	// Delay to allow item to finish embedding (avoids Foundry V12 timing issues)
 	try {
 		if (!item || !item.system?.traits?.value?.includes("alchemical")) {
 			debugLog(`AlchemistFeats.js | Item (${item?.name}) does not have the 'alchemical' trait or item is undefined.`);
@@ -256,10 +251,7 @@ async function applyPowerfulAlchemy(item,actor,alchemistDC){
 		// Always fire the chat notification (pass updatedDescription so inline check uses the new DC)
 		await sendPowerfulAlchemyNotification(item, alchemistDC, updatedDescription);
 
-		// Update any matching Note rule elements with the corrected DC.
-		// rule.text may be a PF2e localization key (e.g. "PF2E.BombNotes.SkunkBomb.Moderate.success")
-		// so we resolve it first, apply the DC replacement, then store the resolved text back.
-		// Use _source (raw stored data) and deepClone to ensure plain objects, not proxies.
+		// fix the DC in damage notes; text may be a localization key
 		const rawRules = foundry.utils.deepClone(item._source?.system?.rules ?? []);
 		const updatedNoteRules = [];
 		for (let i = 0; i < rawRules.length; i++) {
@@ -493,17 +485,12 @@ export async function displayUnstableConcoctionDialog(actor) {
 	}
 }
 
-/* ============================================================================
-	Use from Inventory → list actor items with traits alchemical+consumable
-	- decrements the base stack by 1
-	- embeds a 1-qty Unstable copy (owned), ready to activate later
-============================================================================ */
+//	Unstable Concoction: convert one item from inventory
 export async function displayUnstableInventoryDialog(actor) {
 	try {
 		if (!actor) return;
 
-		// match: actor inventory items with traits alchemical + consumable + infused,
-		// EXCLUDING already-unstable and EXCLUDING Versatile Vial by slug
+		// infused alchemical consumables, minus unstable ones and Versatile Vials
 		const items = (actor.items ?? []).filter(i => {
 			const tr = i?.system?.traits?.value ?? [];
 			const isMatch = Array.isArray(tr)
@@ -594,13 +581,7 @@ export async function displayUnstableInventoryDialog(actor) {
 	}
 }
 
-/* DISPLAY UNSTABLE CRAFT DIALOG ==============================================
-	Craft path:
-	- build list from actor.system.crafting.formulas
-	- resolve name & traits via qaGetIndexEntry(uuid)
-	- on craft: if global craftButton() exists -> use it
-	  otherwise: embed a 1-qty copy of the formula doc
-============================================================================ */
+//	Unstable Concoction: craft from a known formula
 export async function displayUnstableCraftDialog(actor) {
 	try {
 		if (!actor) return;
@@ -725,75 +706,43 @@ export async function displayUnstableCraftDialog(actor) {
 }
 
 /* ============================================================================
-	Field Vials (Mutagenist research field base benefit)
-	Drink a versatile vial to suppress the drawback of one active mutagen
-	for 1 minute.
-
-	We strip the drawback rules off the mutagen's own effect and put them back
-	when the minute is up. The original rules array is stashed in a flag on that
-	same effect, and a separate 1-minute marker effect makes the suppression
-	visible on the token.
-
-	The mutagen effect is never deleted or recreated, which is what makes this
-	safe: same item id, same system.start, same badge, same duration, so there is
-	no duration arithmetic and no expiry drift. Quicksilver's LoseHitPoints does
-	not re-fire, granted items are not re-granted, and ChoiceSet selections are
-	never re-prompted (Bestial and Silvertongue have rules that reference them).
-
-	A counter-effect model was tried first and could not express most drawbacks
-	at all: a skill rank override, an energy weakness, an ephemeral effect that
-	buffs the attacker, a degree-of-success downgrade and a Dex cap have no
-	"equal and opposite" form. Removing the rule handles all of them.
-
-	The failure mode is a stale suppression (the player keeps a buff too long),
-	never a destroyed mutagen.
+	Field Vials (Mutagenist): suppress a mutagen's drawback for 1 minute
+	Drawback rules are stripped from the mutagen effect and put back afterwards,
+	so the effect itself is never recreated
 ============================================================================ */
 
-//	True if a FlatModifier rule's value represents a penalty (negative).
-//	Covers plain negative numbers, formulas that lead with a minus sign
-//	(Serene's "-@weapon.system.damage.dice"), and formulas that multiply by -1
-//	(Bendy-Arm's "@weapon.system.damage.dice * -1").
+//	penalty check, covers "-@..." and "@... * -1" formulas
 function _fieldVialIsNegativeRuleValue(value) {
 	if (typeof value === "number") return value < 0;
 	if (typeof value === "string") return /^\s*-/.test(value) || /\*\s*-\s*1\b/.test(value);
 	return false;
 }
 
-/*	----------------------------------------------------------------------------
-	Drawback classifier
+/*
+	Drawback classifier. Goes by key plus value, since one key can help or hurt.
+	  drawback     - strip while the field vial is active
+	  keep         - leave alone
+	  ignore       - already resolved, nothing to suppress
+	  unrecognized - kept, and reported in chat
+*/
 
-	The same rule key can be a benefit on one mutagen and a drawback on another
-	(ActiveEffectLike is Bendy-Arm's reach bonus and Cognitive's bulk cut;
-	AdjustDegreeOfSuccess is a benefit 30 times and a drawback once), so we
-	classify on key PLUS value, never on key alone.
-
-	Each rule lands in one of four buckets:
-	  drawback     - strip it while the field vial is active
-	  keep         - benefit, neutral, or plumbing; leave it alone
-	  ignore       - a drawback that already resolved, nothing to suppress
-	                 (Quicksilver's LoseHitPoints); must not qualify a mutagen
-	                 as a Field Vials target
-	  unrecognized - unknown key; kept, and reported in the confirmation message
-	---------------------------------------------------------------------------- */
-
-//	Keys that are always a benefit, neutral, or plumbing on a mutagen effect.
+//	rule keys that are never a drawback
 const FIELD_VIAL_KEEP_KEYS = new Set([
 	"RollOption", "ChoiceSet", "ItemAlteration", "Strike", "AdjustModifier",
 	"Sense", "TempHP", "Resistance", "FastHealing", "DamageDice", "CreatureSize"
 ]);
 
-//	Note selectors that mean the note describes something happening TO the actor.
+//	notes about something happening to the actor
 const FIELD_VIAL_HARMFUL_NOTE_SELECTORS = new Set(["damage-received"]);
 
-//	Classifies a single rule. Returns "drawback", "keep", "ignore" or "unrecognized".
+//	sort one rule into a bucket
 function _fieldVialClassifyRule(r) {
 	const key = r?.key;
 	if (!key) return "unrecognized";
 	if (FIELD_VIAL_KEEP_KEYS.has(key)) return "keep";
 
 	switch (key) {
-		//	Already spent when the mutagen was drunk, and recoverable: false, so
-		//	there is no future moment to suppress. Silent by design.
+		//	already spent when drunk
 		case "LoseHitPoints":
 			return "ignore";
 
@@ -801,11 +750,9 @@ function _fieldVialClassifyRule(r) {
 			return _fieldVialIsNegativeRuleValue(r.value) ? "drawback" : "keep";
 
 		case "ActiveEffectLike": {
-			//	Silvertongue drops a skill rank to untrained via override. Match on
-			//	the path, not the mode: "flankable: false" is also an override and
-			//	is a benefit (Hydra, Ommatophoric).
+			//	only rank overrides hurt (flankable: false is a benefit)
 			if (r.mode === "override") return /\.rank$/.test(String(r.path ?? "")) ? "drawback" : "keep";
-			//	Capacity reductions (Cognitive's inventory.bulk.*Addend).
+			//	bulk capacity cuts
 			const v = typeof r.value === "number" ? r.value : Number(r.value);
 			if (!Number.isFinite(v)) return "keep";
 			if (r.mode === "subtract") return v > 0 ? "drawback" : "keep";
@@ -813,7 +760,6 @@ function _fieldVialClassifyRule(r) {
 			return "keep";
 		}
 
-		//	Drakeheart only. Always a drawback.
 		case "DexterityModifierCap":
 			return "drawback";
 
@@ -822,22 +768,17 @@ function _fieldVialClassifyRule(r) {
 			return values.some(v => v.includes("worse")) ? "drawback" : "keep";
 		}
 
-		//	Energy Mutagen, one per energy type.
 		case "Weakness":
 			return "drawback";
 
-		//	Prey's ephemeral effect buffs whoever attacks you.
+		//	buffs whoever attacks you
 		case "EphemeralEffect":
 			return r.affects === "origin" ? "drawback" : "keep";
 
 		case "Note":
 			return FIELD_VIAL_HARMFUL_NOTE_SELECTORS.has(String(r.selector ?? "")) ? "drawback" : "keep";
 
-		//	Only in-memory condition grants are suppressible by stripping the rule;
-		//	the condition is rebuilt from the rule every data prep and never
-		//	persisted, so removing the rule removes the condition (Hydra's Clumsy 1,
-		//	Pallesthetic's Blinded). Deadweight's Encumbered is a real document that
-		//	already exists, so stripping its rule would do nothing.
+		//	only in-memory conditions go away when the rule is stripped
 		case "GrantItem":
 			return (r.inMemoryOnly === true && String(r.uuid ?? "").includes("conditionitems"))
 				? "drawback"
@@ -848,9 +789,7 @@ function _fieldVialClassifyRule(r) {
 	}
 }
 
-//	Splits an effect's rules into drawback / keep / unrecognized buckets.
-//	Unrecognized rules are also present in keep: the safety default is to leave a
-//	rule active rather than strip something we do not understand.
+//	split an effect's rules; unrecognized ones stay in keep too
 function _fieldVialClassifyRules(effect) {
 	const rules = effect?._source?.system?.rules ?? effect?.system?.rules ?? [];
 	const out = { drawback: [], keep: [], unrecognized: [] };
@@ -864,13 +803,13 @@ function _fieldVialClassifyRules(effect) {
 	return out;
 }
 
-//	Friendly labels for the bulk-capacity paths a mutagen drawback can reduce.
+//	labels for bulk paths
 const FIELD_VIAL_BULK_PATH_LABELS = {
 	"inventory.bulk.encumberedAfterAddend": "Bulk before encumbered",
 	"inventory.bulk.maxAddend": "max Bulk"
 };
 
-//	Resolve the macro's actor the same way qaCraftAttack() does: selected token, else assigned character.
+//	selected token, else assigned character
 function _fieldVialResolveActor() {
 	const token = canvas.tokens.controlled[0];
 	const actor = token ? token.actor : game.user.character;
@@ -881,16 +820,13 @@ function _fieldVialResolveActor() {
 	return actor;
 }
 
-//	Joins a rule's selector(s) into a readable list. Rules use "selector" or
-//	"selectors", either of which may be a string or an array.
+//	rule selector(s) as readable text
 function _fieldVialSelectorLabel(r) {
 	const sel = r?.selector ?? r?.selectors ?? "";
 	return Array.isArray(sel) ? sel.join(", ") : String(sel);
 }
 
-//	Describes one drawback rule in plain language. Formula values are never
-//	printed verbatim: "@weapon.system.damage.dice * -1 strike-damage" is not
-//	something to show a player.
+//	one drawback in plain words, no raw formulas
 function _fieldVialDescribeDrawback(r) {
 	const selectors = _fieldVialSelectorLabel(r);
 	switch (r.key) {
@@ -929,14 +865,12 @@ function _fieldVialDescribeDrawback(r) {
 	}
 }
 
-//	Short human-readable summary of an effect's drawback rules,
-//	e.g. "-2 will, perception, initiative; weakness 5 fire".
+//	e.g. "-2 will, perception, initiative; weakness 5 fire"
 function _fieldVialSummarizeDrawbacks(rules) {
 	return rules.map(r => _fieldVialDescribeDrawback(r)).join("; ");
 }
 
-//	Forces a DialogV2's button row to stack vertically and applies a data-tooltip to each
-//	button matched by data-action, so hovering a choice shows the extra detail text.
+//	stack dialog buttons and add hover tooltips
 function _fieldVialStyleButtonList(dialog, tooltipsByAction) {
 	try {
 		const root = dialog?.element instanceof HTMLElement ? dialog.element : null;
@@ -957,8 +891,7 @@ function _fieldVialStyleButtonList(dialog, tooltipsByAction) {
 	}
 }
 
-//	Dialog: choose which active mutagen's drawback to suppress.
-//	Button labels show only the effect name; hovering a button shows its drawback summary.
+//	pick which mutagen to suppress
 async function _fieldVialChooseEffect(candidates) {
 	const tooltipsByAction = {};
 	const buttons = candidates.map((eff, i) => {
@@ -990,27 +923,17 @@ async function _fieldVialChooseEffect(candidates) {
 	});
 }
 
-/* ----------------------------------------------------------------------------
-	Suppress and restore
-
-	The stash lives in a flag on the mutagen effect itself, not in a world
-	setting: a non-GM player cannot write a world-scope setting, while a flag on
-	their own item is writable by its owner, travels with the document, and
-	cannot get orphaned from the thing it describes.
-   ---------------------------------------------------------------------------- */
+//	suppress and restore; stash is an effect flag so players can write it
 
 const FIELD_VIAL_SCOPE = "pf2e-alchemist-remaster-ducttape";
 const FIELD_VIAL_STASH_FLAG = "fieldVialSuppression";
 const FIELD_VIAL_MARKER_FLAG = "fieldVialMarker";
 const FIELD_VIAL_DURATION_SECONDS = 60;
 
-//	Guards against two restore passes overlapping on the same client, e.g. the
-//	worldTime sweep and the marker's deleteItem hook firing back to back.
+//	stops overlapping restores
 const _fieldVialRestoreInFlight = new Set();
 
-//	Only one client may perform a restore, or several will race to write the same
-//	update. Prefer the active GM; with no GM connected, fall back to the first
-//	connected owner by user id so every client agrees on who acts.
+//	only one client restores: active GM, else first online owner
 function _fieldVialIsResponsible(actor) {
 	const gm = game.users?.activeGM;
 	if (gm) return gm.isSelf;
@@ -1023,8 +946,7 @@ function _fieldVialGetStash(effect) {
 	return effect?.getFlag?.(FIELD_VIAL_SCOPE, FIELD_VIAL_STASH_FLAG) ?? null;
 }
 
-//	Every effect currently carrying a suppression stash, across world actors and
-//	unlinked tokens on the active scene.
+//	all suppressed effects, world actors and scene tokens
 function _fieldVialSuppressedEffects() {
 	const actors = new Set(game.actors ?? []);
 	for (const token of canvas?.tokens?.placeables ?? []) if (token.actor) actors.add(token.actor);
@@ -1037,9 +959,7 @@ function _fieldVialSuppressedEffects() {
 	return out;
 }
 
-//	The visible 1-minute marker. It carries no rules; it exists so the
-//	suppression shows on the token and so there is an obvious document to hang
-//	expiry off, and deleting it by hand is the manual "restore now" path.
+//	visible 1 minute marker; deleting it restores early
 async function _fieldVialCreateMarker(actor, sourceEffect) {
 	const raw = {
 		name: LT.fieldVialsSuppressedName({ effectname: sourceEffect.name }),
@@ -1067,22 +987,13 @@ async function _fieldVialCreateMarker(actor, sourceEffect) {
 	return marker;
 }
 
-//	True if the effect is still a live, applying document on this actor.
-//	An expired effect is not a valid target: pf2e marks every rule of an expired
-//	effect as ignored (pf2e.mjs:49328), so its drawback has already stopped
-//	applying, and the effect tracker deletes expired effects on the next time
-//	advance or turn change (pf2e.mjs:66305). Suppressing one would strip rules
-//	off a document that is about to be removed, and updating one that has just
-//	been removed throws "does not exist in the EmbeddedCollection".
+//	effect still on the actor and not expired
 function _fieldVialIsLiveEffect(actor, effect) {
 	if (!effect?.id || !actor?.items?.has(effect.id)) return false;
 	return effect.isExpired !== true;
 }
 
-//	Strips the drawback rules off the mutagen effect and stashes the originals.
-//	The marker is created first so its id can go into the stash in a single
-//	write; if the strip then fails, the marker is deleted again rather than left
-//	on the actor with nothing suppressed.
+//	strip drawbacks and stash the originals
 async function _fieldVialSuppress(actor, effect, classified) {
 	const originalRules = foundry.utils.deepClone(effect._source?.system?.rules ?? []);
 	const marker = await _fieldVialCreateMarker(actor, effect);
@@ -1108,8 +1019,7 @@ async function _fieldVialSuppress(actor, effect, classified) {
 	debugLog(`AlchemistFeats.js | Field Vials: suppressed ${classified.drawback.length} rule(s) on ${effect.name}`);
 }
 
-//	Writes the stashed rules back and clears the marker. Safe to call twice: the
-//	flag is gone after the first pass, so the second is a no-op.
+//	put the rules back and clear the marker
 async function _fieldVialRestore(effect) {
 	const stash = _fieldVialGetStash(effect);
 	if (!stash) return false;
@@ -1117,8 +1027,7 @@ async function _fieldVialRestore(effect) {
 	_fieldVialRestoreInFlight.add(effect.uuid);
 
 	try {
-		//	Rules first, flag cleared in the same update, then the marker. Deleting
-		//	the marker re-enters here via deleteItem, and by then the flag is gone.
+		//	clear the flag before deleting the marker, its delete hook lands here again
 		await effect.update({
 			"system.rules": stash.originalRules ?? [],
 			[`flags.${FIELD_VIAL_SCOPE}.-=${FIELD_VIAL_STASH_FLAG}`]: null
@@ -1135,7 +1044,7 @@ async function _fieldVialRestore(effect) {
 	}
 }
 
-//	Restores every suppression whose window has elapsed.
+//	restore anything past its minute
 async function _fieldVialSweepExpired() {
 	const now = Number(game.time?.worldTime ?? 0);
 	for (const effect of _fieldVialSuppressedEffects()) {
@@ -1148,9 +1057,7 @@ async function _fieldVialSweepExpired() {
 }
 
 Hooks.once("ready", () => {
-	//	worldTime does NOT advance outside combat unless someone advances it, so
-	//	expiry alone can never fire in exploration mode. The ready sweep and the
-	//	manual path (delete the marker effect) are what make this whole.
+	//	world time may not move outside combat, so also sweep on load
 	_fieldVialSweepExpired();
 
 	Hooks.on("updateWorldTime", () => _fieldVialSweepExpired());
@@ -1178,7 +1085,7 @@ Hooks.once("ready", () => {
 	});
 });
 
-//	Macro entry point: "Field Vials" - suppress a mutagen's drawback for 1 minute.
+//	"Field Vials" macro
 export async function displayFieldVialsDialog() {
 	try {
 		const actor = _fieldVialResolveActor();
@@ -1195,13 +1102,7 @@ export async function displayFieldVialsDialog() {
 			return;
 		}
 
-		//	A mutagen qualifies only if it has at least one strippable drawback.
-		//	Quicksilver's LoseHitPoints classifies as "ignore" and deliberately does
-		//	not qualify anything on its own (Quicksilver still qualifies via its
-		//	fortitude -2). Already-suppressed mutagens are excluded: a second
-		//	suppression would overwrite the stash and lose the original rules.
-		//	Expired mutagens are excluded: their drawback has already stopped
-		//	applying, so there is nothing to suppress.
+		//	live mutagens with a drawback, not already suppressed (would lose the stash)
 		const candidates = (actor.itemTypes?.effect ?? [])
 			.filter(eff => String(eff.slug ?? "").includes("mutagen")
 				&& _fieldVialIsLiveEffect(actor, eff)
@@ -1217,23 +1118,17 @@ export async function displayFieldVialsDialog() {
 		const chosenEffect = await _fieldVialChooseEffect(candidates);
 		if (!chosenEffect) return;
 
-		//	Suppress the mutagen's entire drawback at once. A single mutagen can
-		//	carry several drawback rules (e.g. Cognitive Mutagen's -2 penalty plus
-		//	two bulk reductions), and Field Vials neutralizes the whole drawback.
+		//	all of its drawback rules at once
 		const classified = _fieldVialClassifyRules(chosenEffect);
 		if (!classified.drawback.length) return;
 
-		//	Defensive duplicate guard: the dialog can sit open while another client
-		//	suppresses the same mutagen.
+		//	someone else may have suppressed it while the dialog was open
 		if (_fieldVialGetStash(chosenEffect)) {
 			ui.notifications.warn(LT.notifFieldVialAlreadySuppressed({ effectname: chosenEffect.name }));
 			return;
 		}
 
-		//	Re-check liveness after the dialog. The effect can expire or be deleted
-		//	while the dialog is open, and pf2e's effect tracker removes expired
-		//	effects on any time advance or turn change. Checked before the vial is
-		//	spent so a vanished mutagen never costs a resource.
+		//	it may have expired too; check before spending the vial
 		if (!_fieldVialIsLiveEffect(actor, chosenEffect)) {
 			ui.notifications.warn(LT.notifFieldVialEffectGone({ effectname: chosenEffect.name }));
 			return;
@@ -1250,8 +1145,7 @@ export async function displayFieldVialsDialog() {
 			return;
 		}
 
-		//	Say what was suppressed, and mention leftovers only when there are any.
-		//	The normal case is silent about them.
+		//	report to chat
 		const summary = _fieldVialSummarizeDrawbacks(classified.drawback);
 		let content = `<p>${LT.notifFieldVialSuppressed({ actorname: actor.name, effectname: chosenEffect.name })}</p>`
 			+ `<p>${LT.fieldVialsSuppressedList({ drawbacks: summary })}</p>`;
@@ -1270,3 +1164,96 @@ export async function displayFieldVialsDialog() {
 		console.error(err);
 	}
 }
+
+/* ============================================================================
+	Coagulant Immunity
+============================================================================ */
+const COAGULANT_OPTION = "ardt:coagulant";
+const ADVANCED_COAGULANT_OPTION = "ardt:coagulant-advanced";
+const COAGULANT_IMMUNITY_ID = "htVOAKfVmVYafFrQ";
+
+// traits of consumables deleted on use, before their healing message is created
+const deletedCoagulantOptions = new Map();
+
+// roll options for a coagulant heal; Advanced Vials only covers field vials
+export function coagulantOptions(actor, isFieldVial) {
+	const advanced = isFieldVial && actor && hasFeat(actor, "advanced-vials-chirurgeon");
+	return advanced ? [COAGULANT_OPTION, ADVANCED_COAGULANT_OPTION] : [COAGULANT_OPTION];
+}
+
+function coagulantItemOptions(item) {
+	if (!item?.system?.traits?.value?.includes("coagulant")) return null;
+	return coagulantOptions(item.actor, !!item.system.slug?.startsWith("healing-quick-vial"));
+}
+
+function isCoagulantImmune(actor) {
+	return actor.itemTypes.effect.some(e => !e.isExpired
+		&& (e.sourceId?.endsWith(`.Item.${COAGULANT_IMMUNITY_ID}`) || e.slug === "effect-coagulant-immunity"));
+}
+
+async function addCoagulantImmunity(actor) {
+	const uuid = ardtItemUuid(COAGULANT_IMMUNITY_ID);
+	const effect = await fromUuid(uuid);
+	if (!effect) {
+		debugLog(3, `AlchemistFeats.js | Immunity effect not found: ${uuid}`);
+		return;
+	}
+	const source = effect.toObject();
+	foundry.utils.setProperty(source, "_stats.compendiumSource", uuid);
+	await actor.createEmbeddedDocuments("Item", [source]);
+}
+
+Hooks.on("preDeleteItem", (item) => {
+	const options = coagulantItemOptions(item);
+	if (options) deletedCoagulantOptions.set(item.uuid, options);
+});
+
+// tag healing messages that come from a coagulant item
+Hooks.on("preCreateChatMessage", (message) => {
+	const uuid = message.flags?.pf2e?.origin?.uuid;
+	if (!uuid || !message.rolls?.length) return;
+
+	const options = coagulantItemOptions(fromUuidSync(uuid)) ?? deletedCoagulantOptions.get(uuid);
+	if (!options) return;
+
+	const current = message.flags.pf2e.context?.options ?? [];
+	message.updateSource({ "flags.pf2e.context.options": [...current, ...options] });
+});
+
+// block or grant immunity wherever coagulant healing is applied
+Hooks.once("ready", () => {
+	let proto = CONFIG.PF2E?.Actor?.documentClasses?.character?.prototype;
+	while (proto && !Object.hasOwn(proto, "applyDamage")) proto = Object.getPrototypeOf(proto);
+	if (!proto) {
+		debugLog(3, "AlchemistFeats.js | applyDamage not found, coagulant immunity is not enforced");
+		return;
+	}
+
+	const applyDamage = proto.applyDamage;
+	proto.applyDamage = async function (args) {
+		const isCoagulant = args?.rollOptions?.has?.(COAGULANT_OPTION) || args?.item?.system?.traits?.value?.includes("coagulant");
+		const isHealing = typeof args?.damage === "number" && args.damage < 0;
+		if (!isCoagulant || !isHealing) return applyDamage.call(this, args);
+
+		// PF2e calls this on a contextual clone; read and write the real actor
+		const actor = fromUuidSync(this.uuid) ?? this;
+		const before = actor.system.attributes.hp?.value ?? 0;
+
+		// Advanced Vials: no coagulant trait at half HP or lower
+		if (args.rollOptions?.has?.(ADVANCED_COAGULANT_OPTION) && before <= actor.system.attributes.hp.max / 2) {
+			return applyDamage.call(this, args);
+		}
+
+		if (isCoagulantImmune(actor)) {
+			await ChatMessage.create({
+				speaker: ChatMessage.getSpeaker({ actor }),
+				content: `<p>${LT.notifCoagulantImmune({ actorname: actor.name })}</p>`
+			});
+			return this;
+		}
+
+		const result = await applyDamage.call(this, args);
+		if ((actor.system.attributes.hp?.value ?? 0) > before) await addCoagulantImmunity(actor);
+		return result;
+	};
+});

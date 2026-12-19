@@ -26,19 +26,20 @@ Hooks.once('ready', async () => {
 	
 });	
 
-Hooks.once('init', () => {
-	
-	// Get Settings
+// current level-up settings, re-read on each use so changes apply without a reload
+function loadSettings() {
     addFormulasSetting = getSetting("addFormulasOnLevelUp","disabled");
 	handleLowerFormulasOnLevelUp = getSetting("handleLowerFormulasOnLevelUp","disabled");
 	addNewFormulasToChat = getSetting("addNewFormulasToChat");
 	addFormulasPermission = getSetting("addFormulasPermission","actor_owner");
 	promptLowerFormulasOnLevelUp = getSetting('promptLowerFormulasOnLevelUp');
-	
-    if (addFormulasSetting !== "disabled") { // if enabled 
+}
+
+Hooks.once('init', () => {
         // Hook into updateActor to detect level-ups and grant Alchemist formulas
         Hooks.on('updateActor', async (actor, updateData, options, userId) => {
-			if (pauseFlags) return;
+			loadSettings();
+			if (addFormulasSetting === "disabled" || pauseFlags) return;
 			// Prevent recursion and unnecessary execution of code when cleaning formulas or processing update
 			if (actor.getFlag('pf2e-alchemist-remaster-ducttape', 'cleaningDuplicates') || 
 				actor.getFlag('pf2e-alchemist-remaster-ducttape', 'processingUpdate')) {
@@ -74,7 +75,9 @@ Hooks.once('init', () => {
 			await actor.setFlag('pf2e-alchemist-remaster-ducttape', 'processingUpdate', true);
 			debugLog("Set Flag: processingUpdate");
             // Update formulas
-            await grantAlchemistFormulas(actor, newLevel);
+			// add_lower: no level floor, so missing lower versions are included
+			const levelFloor = handleLowerFormulasOnLevelUp === "add_lower" ? -1 : undefined;
+            await grantAlchemistFormulas(actor, newLevel, addFormulasSetting, levelFloor);
 			if (handleLowerFormulasOnLevelUp === "remove_lower" ) {
 				await removeLowerLevelFormulas(actor);
 			}
@@ -85,7 +88,6 @@ Hooks.once('init', () => {
 			await actor.unsetFlag('pf2e-alchemist-remaster-ducttape', 'processingUpdate');
 			debugLog("Cleared Flag: processingUpdate");
         });
-    }
 });
 
 //	Grant new formulas to Alchemists as they level up.
@@ -1060,7 +1062,8 @@ async function handleFormSubmit(actor,options,currentLevel){
 
 //	Function to use as a macro to prompt to add formulas for alchemist
 async function promptTokenFormulaAdd() {
-	
+
+	loadSettings();
 	const token = canvas.tokens.controlled[0];
 	if (!token || !token.actor) {
 		ui.notifications.warn(LT.notifSelectAlchemist());
@@ -1154,7 +1157,8 @@ async function promptTokenFormulaAdd() {
 //	Function to use as a macro to prompt to remove lower level formulas for alchemist
 // 	Finds items whose baseSlug matches deduplicatedBaseSlugs
 async function promptTokenFormulaRemove() {
-	
+
+	loadSettings();
 	const token = canvas.tokens.controlled[0];
 	if (!token || !token.actor) {
 		ui.notifications.warn(LT.notifSelectAlchemist());
