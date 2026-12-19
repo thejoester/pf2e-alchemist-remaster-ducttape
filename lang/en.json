@@ -181,6 +181,7 @@
 		"throwsAt": "throws a healing vial at",
 		"healingVialThrowFlavor": "Heals (thrown):",
 		"coagulantTrait": "Coagulant",
+		"notifCoagulantImmune": "{actorname} has Coagulant Immunity and regains no Hit Points.",
 		
 		"fieldvialLbl": "Toxicologist Field Vial Poison",
 		"advfieldvialLbl": "Toxicologist Advanced Vial Poison",
