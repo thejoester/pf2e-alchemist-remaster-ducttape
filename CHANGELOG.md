@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [14.3.2] - 2026-12-16
 ### Added
-- **Coagulant Immunity:** Healing from a coagulant item (such as a Chirurgeon's field vial) now gives the target the Coagulant Immunity effect, and a target that already has it regains no Hit Points from further coagulant healing. With Advanced Vials, a field vial used on a creature at half Hit Points or lower ignores the immunity.
+- **Coagulant Immunity:** Healing from a coagulant item (such as a Chirurgeon's field vial) now gives the target the **Effect: Coagulant Immunity** effect (a custom effect made for this module, not part of the PF2e system), and a target that already has it regains no Hit Points from further coagulant healing. With the Chirurgeon's Advanced Vials (11th level), a field vial used on a creature at half Hit Points or lower ignores the immunity.
 
 ### Fixed
 - **Level Up:** [Issue #101](https://github.com/thejoester/pf2e-alchemist-remaster-ducttape/issues/101) - The "Add lower level versions" option now works. When your alchemist levels up, any lower level versions of formulas they know and are missing get added along with the new ones.
