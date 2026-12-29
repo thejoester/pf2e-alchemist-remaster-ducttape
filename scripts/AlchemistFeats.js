@@ -1221,7 +1221,47 @@ Hooks.on("preCreateChatMessage", (message) => {
 });
 
 // block or grant immunity wherever coagulant healing is applied
+async function coagulantApplyDamage(self, applyDamage, args) {
+	const isCoagulant = args?.rollOptions?.has?.(COAGULANT_OPTION) || args?.item?.system?.traits?.value?.includes("coagulant");
+	const isHealing = typeof args?.damage === "number" && args.damage < 0;
+	if (!isCoagulant || !isHealing) return applyDamage(args);
+
+	// PF2e calls this on a contextual clone; read and write the real actor
+	const actor = fromUuidSync(self.uuid) ?? self;
+	const before = actor.system.attributes.hp?.value ?? 0;
+
+	// Advanced Vials: no coagulant trait at half HP or lower
+	if (args.rollOptions?.has?.(ADVANCED_COAGULANT_OPTION) && before <= actor.system.attributes.hp.max / 2) {
+		return applyDamage(args);
+	}
+
+	if (isCoagulantImmune(actor)) {
+		await ChatMessage.create({
+			speaker: ChatMessage.getSpeaker({ actor }),
+			content: `<p>${LT.notifCoagulantImmune({ actorname: actor.name })}</p>`
+		});
+		return self;
+	}
+
+	const result = await applyDamage(args);
+	if ((actor.system.attributes.hp?.value ?? 0) > before) await addCoagulantImmunity(actor);
+	return result;
+}
+
+// libWrapper when active (shares the chain with other modules), else a direct patch
 Hooks.once("ready", () => {
+	if (game.modules.get("lib-wrapper")?.active) {
+		libWrapper.register(
+			"pf2e-alchemist-remaster-ducttape",
+			"CONFIG.PF2E.Actor.documentClasses.character.prototype.applyDamage",
+			function (wrapped, args) {
+				return coagulantApplyDamage(this, wrapped, args);
+			},
+			"WRAPPER"
+		);
+		return;
+	}
+
 	let proto = CONFIG.PF2E?.Actor?.documentClasses?.character?.prototype;
 	while (proto && !Object.hasOwn(proto, "applyDamage")) proto = Object.getPrototypeOf(proto);
 	if (!proto) {
@@ -1230,30 +1270,7 @@ Hooks.once("ready", () => {
 	}
 
 	const applyDamage = proto.applyDamage;
-	proto.applyDamage = async function (args) {
-		const isCoagulant = args?.rollOptions?.has?.(COAGULANT_OPTION) || args?.item?.system?.traits?.value?.includes("coagulant");
-		const isHealing = typeof args?.damage === "number" && args.damage < 0;
-		if (!isCoagulant || !isHealing) return applyDamage.call(this, args);
-
-		// PF2e calls this on a contextual clone; read and write the real actor
-		const actor = fromUuidSync(this.uuid) ?? this;
-		const before = actor.system.attributes.hp?.value ?? 0;
-
-		// Advanced Vials: no coagulant trait at half HP or lower
-		if (args.rollOptions?.has?.(ADVANCED_COAGULANT_OPTION) && before <= actor.system.attributes.hp.max / 2) {
-			return applyDamage.call(this, args);
-		}
-
-		if (isCoagulantImmune(actor)) {
-			await ChatMessage.create({
-				speaker: ChatMessage.getSpeaker({ actor }),
-				content: `<p>${LT.notifCoagulantImmune({ actorname: actor.name })}</p>`
-			});
-			return this;
-		}
-
-		const result = await applyDamage.call(this, args);
-		if ((actor.system.attributes.hp?.value ?? 0) > before) await addCoagulantImmunity(actor);
-		return result;
+	proto.applyDamage = function (args) {
+		return coagulantApplyDamage(this, (a) => applyDamage.call(this, a), args);
 	};
 });

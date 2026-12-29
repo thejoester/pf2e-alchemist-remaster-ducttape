@@ -43,6 +43,13 @@
         "allowBugReporter": true
     },
     "relationships": {
+        "recommends": [
+            {
+                "id": "lib-wrapper",
+                "type": "module",
+                "reason": "Lets Coagulant Immunity share the damage-application hook with other modules instead of overwriting it."
+            }
+        ],
         "systems": [
             {
                 "id": "pf2e",
