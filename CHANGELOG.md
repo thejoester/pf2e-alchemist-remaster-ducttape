@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [14.3.3] - 2026-12-29
+### Fixed
+- **Compatibility:** [Issue #104](https://github.com/thejoester/pf2e-alchemist-remaster-ducttape/issues/104) - Coagulant Immunity no longer triggers a libWrapper warning at world load when Kineticist's Companion is active. If libWrapper is installed, the module now uses it, and it is listed as a recommended module.
+
+### Changed
+- **Localization:** Updated Polish translations. Credit: [Lioheart](https://github.com/Lioheart)!
+
 ## [14.3.2] - 2026-12-16
 ### Added
 - **Coagulant Immunity:** Healing from a coagulant item (such as a Chirurgeon's field vial) now gives the target the **Effect: Coagulant Immunity** effect (a custom effect made for this module, not part of the PF2e system), and a target that already has it regains no Hit Points from further coagulant healing. With the Chirurgeon's Advanced Vials (11th level), a field vial used on a creature at half Hit Points or lower ignores the immunity.
